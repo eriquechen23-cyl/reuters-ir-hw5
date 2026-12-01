@@ -8,16 +8,16 @@ from time import perf_counter
 import streamlit as st
 
 from corpus import QUERIES, digest, document_terms, get_archive, load_articles, tokenize
-from ir import Search, build_index, read_index
+from ir import Search, build_baseline, build_index, read_index
 
 ROOT = Path(__file__).parent
-MODES = ("BSBI", "SPIMI")
+MODES = ("Baseline", "BSBI", "SPIMI")
 TRACE_TERM = "bancshares"
 
 st.set_page_config(page_title="Reuters 新聞檢索實驗室", page_icon="📰", layout="wide")
 
 
-@st.cache_resource(show_spinner="正在讀取 Reuters-21578 並建立兩套索引…", max_entries=1)
+@st.cache_resource(show_spinner="正在讀取 Reuters-21578 並建立三套索引…", max_entries=1)
 def load_experiment(size, capacity):
     articles = load_articles(get_archive())[:size]
     docs = tuple(document_terms(articles))
@@ -26,13 +26,14 @@ def load_experiment(size, capacity):
         paths = {mode: Path(directory) / f"{mode}.tsv" for mode in MODES}
         for mode, path in paths.items():
             start = perf_counter()
-            stats = build_index(docs, mode, path, capacity, inspect_term=TRACE_TERM)
+            stats = (build_baseline(docs, path) if mode == "Baseline"
+                     else build_index(docs, mode, path, capacity, inspect_term=TRACE_TERM))
             results[mode] = {**asdict(stats), "seconds": perf_counter() - start,
                              "sha256": digest(path)}
         del docs
-        if results["BSBI"]["sha256"] != results["SPIMI"]["sha256"]:
-            raise ValueError("兩套索引的 SHA-256 不一致。")
-        search = Search(read_index(paths["BSBI"]), len(articles))
+        if len({row["sha256"] for row in results.values()}) != 1:
+            raise ValueError("Baseline、BSBI、SPIMI 的最終索引 SHA-256 不一致。")
+        search = Search(read_index(paths["Baseline"]), len(articles))
     return articles, search, results
 
 
@@ -84,8 +85,8 @@ except (OSError, ValueError) as exc:
 columns = st.columns(3)
 columns[0].metric("Reuters 文件", f"{len(articles):,}")
 columns[1].metric("詞彙數", f"{len(search.index):,}")
-columns[2].metric("BSBI／SPIMI 索引", "完全一致")
-page = st.radio("功能", ("文章推薦", "檢索", "詞彙與 Postings", "索引效能"),
+columns[2].metric("三套最終索引", "完全一致")
+page = st.radio("功能", ("文章推薦", "檢索", "基本索引（Baseline）", "索引效能"),
                 horizontal=True, label_visibility="collapsed")
 
 if page == "文章推薦":
@@ -114,6 +115,7 @@ if page == "文章推薦":
     show_ranked(search.related(doc, limit=5), articles)
 
 elif page == "檢索":
+    st.caption("由基本倒排索引（Baseline）執行查詢。")
     preset = st.selectbox("查詢範例", QUERIES)
     query = st.text_input("輸入查詢", preset, key=f"query-{preset}")
     operation = st.radio("查詢模式", ("單詞", "AND", "OR", "TF-IDF"), horizontal=True)
@@ -133,7 +135,10 @@ elif page == "檢索":
             else:
                 st.info("無符合文章。")
 
-elif page == "詞彙與 Postings":
+elif page == "基本索引（Baseline）":
+    st.subheader("基本倒排索引（Baseline）")
+    st.caption("將所有文件的 Dictionary 與 Postings Lists 建在同一個記憶體字典，再寫出最終索引。"
+               "可在此查看實際詞彙與文件，並切到「檢索」執行單詞、AND 或 OR 查詢。")
     prefix = st.text_input("詞彙字首", "oil").lower().strip()
     vocabulary = [word for word in search.index if word.startswith(prefix)]
     st.caption(f"{len(vocabulary):,} 個詞符合，最多列出 100 個。Dictionary 記錄詞及文件頻率，"
@@ -152,7 +157,8 @@ elif page == "詞彙與 Postings":
 
 else:
     st.subheader("索引建置實測")
-    st.caption("即時計時含分塊、寫檔、讀回兩個區塊的樣本及合併。設定相同時會沿用此次建置。")
+    st.caption("Baseline 整批建字典並寫出最終索引。BSBI 與 SPIMI 的即時計時也包含"
+               "分塊、合併與樣本讀回。下方基準實驗的計時排除樣本讀回。")
     if sys.platform == "emscripten":
         st.caption("此頁即時計時在瀏覽器執行，區塊寫入瀏覽器的虛擬檔案系統。下方另列報告使用的 Windows 實測。")
     st.dataframe([
@@ -161,8 +167,8 @@ else:
          "最終索引（位元組）": row["final_bytes"], "合併輪數": row["merge_passes"]}
         for mode, row in builds.items()
     ], hide_index=True, width="stretch")
-    st.caption("兩份最終索引的 SHA-256")
-    st.code(builds["BSBI"]["sha256"], language=None)
+    st.caption("Baseline、BSBI、SPIMI 共同的最終索引 SHA-256")
+    st.code(builds["Baseline"]["sha256"], language=None)
     st.subheader("中間結果：從配對到合併")
     st.caption("樣本來自目前文件數與區塊容量。NEWID 同時是此實驗的 docID。")
     with st.expander("BSBI 第一區塊樣本", expanded=True):
@@ -189,7 +195,7 @@ else:
         for mode, result in builds.items() for sample in result["partials"]
     ]
     merged = search.index.get(TRACE_TERM, [])
-    rows.append({"階段": "合併後", "資料來源": "兩法相同", "總筆數": len(merged),
+    rows.append({"階段": "合併後", "資料來源": "兩法與 Baseline 相同", "總筆數": len(merged),
                  "Postings 樣本": format_postings(merged[:8])})
     st.dataframe(rows, hide_index=True, width="stretch")
     saved = ROOT / "benchmark_results.json"
@@ -203,6 +209,6 @@ else:
              "最終索引 MiB": round(m["final_bytes"] / 2**20, 2)}
             for case in benchmark["runs"] for mode, m in case["methods"].items()
         ], hide_index=True, width="stretch")
-        st.caption("五組查詢已分別由兩份索引獨立驗證，以下為相同的命中筆數。")
+        st.caption("五組查詢由三份索引獨立驗證，以下為相同的命中筆數。")
         st.dataframe([{"查詢": q, **counts} for q, counts in benchmark["queries"].items()],
                      hide_index=True, width="stretch")

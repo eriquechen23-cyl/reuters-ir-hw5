@@ -41,6 +41,19 @@ def _rows(stream):
         yield term, int(doc), int(count)
 
 
+def build_baseline(documents, output):
+    """Build one whole-corpus dictionary in memory and write the final index."""
+    postings = {}
+    for doc, counts in enumerate(documents, start=1):
+        for term, count in counts.items():
+            postings.setdefault(term, []).append((doc, count))
+
+    output = Path(output)
+    _write(output, ((term, doc, count) for term in sorted(postings)
+                    for doc, count in postings[term]))
+    return BuildStats(0, 0, 0, output.stat().st_size, 0, {}, [])
+
+
 def _bsbi(rows, terms, trace):
     if not trace:
         inversion = next((i for i in range(1, len(rows)) if rows[i - 1] > rows[i]), 0)

@@ -3,7 +3,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from ir import Search, build_index, read_index
+from ir import Search, build_baseline, build_index, read_index
 
 
 class IndexTests(unittest.TestCase):
@@ -13,16 +13,20 @@ class IndexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             paths = [root / f"{mode}.tsv" for mode in ("BSBI", "SPIMI")]
+            baseline = root / "baseline.tsv"
+            direct = build_baseline(docs, baseline)
+            self.assertEqual((direct.blocks, direct.intermediate_files, direct.merge_passes),
+                             (0, 0, 0))
             stats = [build_index(docs, mode, path, capacity=2, fan_in=2, inspect_term="oil")
                      for mode, path in zip(("BSBI", "SPIMI"), paths)]
-            self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+            self.assertTrue(all(path.read_bytes() == baseline.read_bytes() for path in paths))
             self.assertTrue(all(s.blocks == 4 and s.merge_passes == 2 for s in stats))
             for result in stats:
                 self.assertEqual(
                     [(p.block, p.count, p.entries) for p in result.partials],
                     [(1, 1, [(1, 2)]), (2, 1, [(2, 1)])],
                 )
-            for path in paths:
+            for path in [baseline, *paths]:
                 search = Search(read_index(path), len(docs))
                 self.assertEqual(search.index["oil"], [(1, 2), (2, 1), (3, 1), (4, 1)])
                 self.assertEqual(search.boolean(["crude", "wheat"], "AND"), [])

@@ -11,9 +11,15 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from corpus import QUERIES, digest, document_terms, get_archive, load_articles, tokenize
-from ir import Search, build_index, read_index
+from ir import Search, build_baseline, build_index, read_index
 
-MODES = ("BSBI", "SPIMI")
+MODES = ("Baseline", "BSBI", "SPIMI")
+
+
+def construct(docs, mode, path, capacity):
+    if mode == "Baseline":
+        return build_baseline(docs, path)
+    return build_index(docs, mode, path, capacity)
 
 
 def benchmark(articles, capacity, repeats, directory):
@@ -23,22 +29,23 @@ def benchmark(articles, capacity, repeats, directory):
         paths = {mode: directory / f"{mode}-{size}.tsv" for mode in MODES}
         timings = {mode: [] for mode in MODES}
         for iteration in range(repeats):
-            for mode in (MODES if iteration % 2 == 0 else MODES[::-1]):
+            offset = iteration % len(MODES)
+            for mode in MODES[offset:] + MODES[:offset]:
                 start = perf_counter()
-                build_index(docs, mode, paths[mode], capacity)
+                construct(docs, mode, paths[mode], capacity)
                 timings[mode].append(perf_counter() - start)
         methods = {}
         for mode in MODES:
             tracemalloc.start()
             try:
-                stats = build_index(docs, mode, paths[mode], capacity)
+                stats = construct(docs, mode, paths[mode], capacity)
                 _, peak = tracemalloc.get_traced_memory()
             finally:
                 tracemalloc.stop()
             methods[mode] = {**asdict(stats), "seconds": timings[mode],
                              "median_s": median(timings[mode]), "peak_bytes": peak,
                              "sha256": digest(paths[mode])}
-        if methods["BSBI"]["sha256"] != methods["SPIMI"]["sha256"]:
+        if len({stats["sha256"] for stats in methods.values()}) != 1:
             raise RuntimeError(f"Index mismatch on {size:,} documents")
         print(f"{size:,}: " + ", ".join(f"{m} {methods[m]['median_s']:.3f}s" for m in MODES),
               flush=True)
@@ -46,23 +53,27 @@ def benchmark(articles, capacity, repeats, directory):
     return rows, paths
 
 
-def verify(paths, articles):
-    searches = [Search(read_index(paths[mode]), len(articles)) for mode in MODES]
-    first, second = searches
-    if first.index != second.index:
-        raise RuntimeError("Postings mismatch")
-    queries = {}
-    for query in QUERIES:
-        counts = tokenize(query)
-        queries[query] = {}
-        for operation in ("單詞", "AND", "OR"):
-            a, b = [s.boolean(counts, operation) for s in searches]
-            if a != b:
-                raise RuntimeError(f"{operation} {query} mismatch")
-            queries[query][operation] = len(a)
-        if first.rank(counts) != second.rank(counts):
-            raise RuntimeError(f"Ranked results for {query} differ")
-    return first, second, queries
+def verify(paths, articles, selected):
+    baseline = Search(read_index(paths["Baseline"]), len(articles))
+    operations = ("單詞", "AND", "OR")
+    queries = {query: {op: len(baseline.boolean(tokenize(query), op)) for op in operations}
+               for query in QUERIES}
+    for mode in MODES[1:]:
+        other = Search(read_index(paths[mode]), len(articles))
+        if baseline.index != other.index:
+            raise RuntimeError(f"{mode} postings differ from Baseline")
+        for query in QUERIES:
+            counts = tokenize(query)
+            for op in operations:
+                if baseline.boolean(counts, op) != other.boolean(counts, op):
+                    raise RuntimeError(f"{mode}: {op} {query} differs from Baseline")
+            if baseline.rank(counts) != other.rank(counts):
+                raise RuntimeError(f"{mode}: ranked results for {query} differ from Baseline")
+        for number in selected:
+            if baseline.related(number) != other.related(number):
+                raise RuntimeError(f"{mode}: related results for {number} differ from Baseline")
+        del other
+    return baseline, queries
 
 
 def main():
@@ -76,21 +87,19 @@ def main():
     articles = load_articles(get_archive())
     with TemporaryDirectory() as name:
         cases, paths = benchmark(articles, args.capacity, args.repeats, Path(name))
-        a, b, queries = verify(paths, articles)
         oil = next(article for article in articles if "OPEC" in article.title and "quota" in article.body.lower())
         selected = [oil.id, 1, 2, 3, 5, 10_000, 21_578]
-        for number in selected:
-            if a.related(number) != b.related(number):
-                raise RuntimeError(f"Related results for {number} differ")
+        baseline, queries = verify(paths, articles, selected)
         examples = {}
         for number in selected[:4]:
             examples[number] = {
                 "article": asdict(articles[number - 1]),
-                "hits": [{"title": articles[h.doc - 1].title, **asdict(h)} for h in a.related(number, 3)]
+                "hits": [{"title": articles[h.doc - 1].title, **asdict(h)}
+                         for h in baseline.related(number, 3)]
             }
         result = {"python": platform.python_version(), "platform": platform.system(),
                   "capacity": args.capacity, "repeats": args.repeats, "runs": cases,
-                  "vocabulary": len(a.index), "queries": queries,
+                  "vocabulary": len(baseline.index), "queries": queries,
                   "related_verified": selected, "examples": examples}
         args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
