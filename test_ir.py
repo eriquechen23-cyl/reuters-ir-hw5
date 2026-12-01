@@ -13,10 +13,15 @@ class IndexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             paths = [root / f"{mode}.tsv" for mode in ("BSBI", "SPIMI")]
-            stats = [build_index(docs, mode, path, capacity=2, fan_in=2)
+            stats = [build_index(docs, mode, path, capacity=2, fan_in=2, inspect_term="oil")
                      for mode, path in zip(("BSBI", "SPIMI"), paths)]
             self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
             self.assertTrue(all(s.blocks == 4 and s.merge_passes == 2 for s in stats))
+            for result in stats:
+                self.assertEqual(
+                    [(p.block, p.count, p.entries) for p in result.partials],
+                    [(1, 1, [(1, 2)]), (2, 1, [(2, 1)])],
+                )
             for path in paths:
                 search = Search(read_index(path), len(docs))
                 self.assertEqual(search.index["oil"], [(1, 2), (2, 1), (3, 1), (4, 1)])

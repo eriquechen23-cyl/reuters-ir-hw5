@@ -13,6 +13,13 @@ from tempfile import TemporaryDirectory
 
 
 @dataclass(frozen=True)
+class BlockSample:
+    block: int
+    count: int
+    entries: list[tuple[int, int]]
+
+
+@dataclass(frozen=True)
 class BuildStats:
     blocks: int
     intermediate_files: int
@@ -20,6 +27,7 @@ class BuildStats:
     final_bytes: int
     merge_passes: int
     trace: dict
+    partials: list[BlockSample]
 
 
 def _write(path, rows):
@@ -54,12 +62,16 @@ def _bsbi(rows, terms, trace):
             i += 1
 
 
-def _spimi(postings, trace):
+def _spimi(postings, trace, inspect_term):
     keys = sorted(postings)
     if not trace:
         trace["直接追加至 postings（第一塊樣本）"] = {
             term: postings[term][:4] for term in list(postings)[:5]
         }
+        if inspect_term is not None:
+            trace["觀察詞的記憶體 postings（第一塊）"] = {
+                inspect_term: postings.get(inspect_term, [])[:8]
+            }
     for term in keys:
         for doc, count in postings[term]:
             yield term, doc, count
@@ -71,7 +83,21 @@ def _merge(paths, output):
         _write(output, heapq.merge(*streams))
 
 
-def build_index(documents, mode, output, capacity=50_000, fan_in=32):
+def _sample_block(path, term, block):
+    count = 0
+    entries = []
+    with path.open(encoding="ascii") as stream:
+        for word, doc, tf in _rows(stream):
+            if word > term:
+                break
+            if word == term:
+                count += 1
+                if len(entries) < 8:
+                    entries.append((doc, tf))
+    return BlockSample(block, count, entries)
+
+
+def build_index(documents, mode, output, capacity=50_000, fan_in=32, *, inspect_term=None):
     """Capacity counts distinct (term, docID) entries per block, not RAM bytes."""
     if mode not in {"BSBI", "SPIMI"} or capacity < 1 or fan_in < 2:
         raise ValueError("Invalid algorithm, block capacity or merge fan-in")
@@ -86,7 +112,8 @@ def build_index(documents, mode, output, capacity=50_000, fan_in=32):
 
         def flush():
             block = root / f"block-{len(blocks)}.tsv"
-            rows = _bsbi(pairs, terms, trace) if mode == "BSBI" else _spimi(postings, trace)
+            rows = (_bsbi(pairs, terms, trace) if mode == "BSBI"
+                    else _spimi(postings, trace, inspect_term))
             _write(block, rows)
             blocks.append(block)
             pairs.clear()
@@ -112,6 +139,9 @@ def build_index(documents, mode, output, capacity=50_000, fan_in=32):
         block_count = len(blocks)
         files = block_count
         disk_bytes = sum(p.stat().st_size for p in blocks)
+        partials = ([_sample_block(path, inspect_term, i)
+                     for i, path in enumerate(blocks[:2], start=1)]
+                    if inspect_term is not None else [])
         passes = 0
         while len(blocks) > fan_in:
             next_blocks = []
@@ -133,7 +163,8 @@ def build_index(documents, mode, output, capacity=50_000, fan_in=32):
             blocks[0].replace(output)
         else:
             _write(output, ())
-        return BuildStats(block_count, files, disk_bytes, output.stat().st_size, passes, trace)
+        return BuildStats(block_count, files, disk_bytes, output.stat().st_size, passes, trace,
+                          partials)
 
 
 def read_index(path):

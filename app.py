@@ -12,6 +12,7 @@ from ir import Search, build_index, read_index
 
 ROOT = Path(__file__).parent
 MODES = ("BSBI", "SPIMI")
+TRACE_TERM = "bancshares"
 
 st.set_page_config(page_title="Reuters 新聞檢索實驗室", page_icon="📰", layout="wide")
 
@@ -25,7 +26,7 @@ def load_experiment(size, capacity):
         paths = {mode: Path(directory) / f"{mode}.tsv" for mode in MODES}
         for mode, path in paths.items():
             start = perf_counter()
-            stats = build_index(docs, mode, path, capacity)
+            stats = build_index(docs, mode, path, capacity, inspect_term=TRACE_TERM)
             results[mode] = {**asdict(stats), "seconds": perf_counter() - start,
                              "sha256": digest(path)}
         del docs
@@ -42,6 +43,10 @@ def title(article):
 def article_picker(articles, candidates, key):
     return st.selectbox("選擇文章", candidates, key=key,
                         format_func=lambda n: f"#{n} · {title(articles[n - 1])}")
+
+
+def format_postings(entries):
+    return "、".join(f"({doc}, {tf})" for doc, tf in entries) or "無"
 
 
 def show_ranked(hits, articles):
@@ -146,7 +151,7 @@ elif page == "詞彙與 Postings":
 
 else:
     st.subheader("索引建置實測")
-    st.caption("這次啟動的計時從分塊到寫出合併後的索引。設定相同時會沿用此次建置。")
+    st.caption("即時計時含分塊、寫檔、讀回兩個區塊的樣本及合併。設定相同時會沿用此次建置。")
     if sys.platform == "emscripten":
         st.caption("此頁即時計時在瀏覽器執行，區塊寫入瀏覽器的虛擬檔案系統。下方另列報告使用的 Windows 實測。")
     st.dataframe([
@@ -157,9 +162,35 @@ else:
     ], hide_index=True, width="stretch")
     st.caption("兩份最終索引的 SHA-256")
     st.code(builds["BSBI"]["sha256"], language=None)
-    for mode, row in builds.items():
-        with st.expander(f"{mode} 第一區塊樣本"):
-            st.json(row["trace"])
+    st.subheader("中間結果：從配對到合併")
+    st.caption("樣本來自目前文件數與區塊容量。NEWID 同時是此實驗的 docID。")
+    with st.expander("BSBI 第一區塊樣本", expanded=True):
+        trace = builds["BSBI"]["trace"]
+        labels = trace["termID 對應詞（樣本）"]
+        before, after = st.columns(2)
+        for column, stage in ((before, "排序前"), (after, "排序後")):
+            with column:
+                st.write(stage)
+                st.dataframe([
+                    {"termID": term_id, "詞": labels[term_id], "NEWID": doc, "TF": tf}
+                    for term_id, doc, tf in trace[f"{stage} (termID, docID, TF)"]
+                ], hide_index=True, width="stretch")
+    with st.expander("SPIMI 第一區塊樣本"):
+        trace = builds["SPIMI"]["trace"]["觀察詞的記憶體 postings（第一塊）"]
+        st.write(f"直接加入字典的 `{TRACE_TERM}` postings")
+        st.dataframe([{"NEWID": doc, "TF": tf} for doc, tf in trace[TRACE_TERM]],
+                     hide_index=True, width="stretch")
+    st.write(f"**`{TRACE_TERM}` 的區塊 postings 與合併結果**")
+    st.caption("前兩個區塊從暫存檔讀回，各顯示前 8 筆（NEWID, TF）。合併列顯示完整索引的前 8 筆。")
+    rows = [
+        {"階段": mode, "資料來源": f"區塊 {sample['block']}", "總筆數": sample["count"],
+         "Postings 樣本": format_postings(sample["entries"])}
+        for mode, result in builds.items() for sample in result["partials"]
+    ]
+    merged = search.index.get(TRACE_TERM, [])
+    rows.append({"階段": "合併後", "資料來源": "兩法相同", "總筆數": len(merged),
+                 "Postings 樣本": format_postings(merged[:8])})
+    st.dataframe(rows, hide_index=True, width="stretch")
     saved = ROOT / "benchmark_results.json"
     if saved.is_file():
         benchmark = loads(saved.read_text(encoding="utf-8"))
