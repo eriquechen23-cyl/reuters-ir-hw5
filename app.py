@@ -72,7 +72,8 @@ with st.sidebar:
     st.subheader("實驗設定")
     size = st.selectbox("文件數", (21_578, 10_000), format_func=lambda n: f"{n:,}")
     capacity = st.selectbox("區塊容量（詞－文件項目）", (50_000, 25_000, 100_000))
-    st.caption("每個區塊達到容量即寫入磁碟。容量以項目數計算。")
+    st.caption("同一詞在同一篇算一項，在不同篇分別計入。每項另存詞頻。"
+               "區塊達到容量即寫出。")
     st.link_button("Reuters-21578, Distribution 1.0", "https://kdd.ics.uci.edu/databases/reuters21578/")
 try:
     articles, search, builds = load_experiment(size, capacity)

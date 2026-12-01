@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="build-revision" content="__BUILD_REVISION__">
   <title>Reuters 新聞檢索實驗室</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.3/build/stlite.css">
   <style>
@@ -23,11 +24,19 @@
     const loading = document.getElementById("loading");
     const app = document.getElementById("app");
     const files = ["app.py", "corpus.py", "ir.py", "benchmark_results.json", "reuters21578.tar.gz"];
+    const revision = document.querySelector('meta[name="build-revision"]').content;
+    const source = name => {
+      const url = new URL(name, document.baseURI);
+      if (/^[a-f0-9]{40}$/.test(revision) && name !== "reuters21578.tar.gz") {
+        url.searchParams.set("v", revision);
+      }
+      return { url: url.href };
+    };
     try {
       const { mount } = await import("https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.3/build/stlite.js");
       mount({
         entrypoint: "app.py",
-        files: Object.fromEntries(files.map(name => [name, {url: new URL(name, document.baseURI).href}])),
+        files: Object.fromEntries(files.map(name => [name, source(name)])),
         streamlitConfig: {
           "browser.gatherUsageStats": false,
           "client.toolbarMode": "viewer",

@@ -27,6 +27,7 @@ jobs:
         run: |
           mkdir _site
           cp pages/index.html app.py corpus.py ir.py benchmark_results.json _site/
+          sed -i "s/__BUILD_REVISION__/${GITHUB_SHA}/" _site/index.html
           curl --fail --location --retry 3 --max-time 90 \
             https://archive.ics.uci.edu/ml/machine-learning-databases/reuters21578-mld/reuters21578.tar.gz \
             --output _site/reuters21578.tar.gz
